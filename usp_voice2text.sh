@@ -25,7 +25,6 @@ fi
 # Обработка прерывания (Ctrl+C)
 cleanup() {
     echo -e "\n${RED}[!] Скрипт прерван пользователем. Очистка временных файлов...${NC}"
-    # Удаляем любые оставшиеся временные аудиофайлы
     rm -f voice/*_temp_audio.wav
     exit 1
 }
@@ -138,7 +137,6 @@ check_dependencies() {
         missing_deps=1
     fi
 
-    # Проверяем наличие виртуального окружения
     if [ ! -d ".venv" ]; then
          echo -e "${RED}[-] Виртуальное окружение Python не найдено.${NC}"
          missing_deps=1
@@ -164,7 +162,6 @@ check_dependencies() {
 install_dependencies() {
     echo -e "\n${BLUE}[*] Начинаем установку...${NC}"
 
-    # Homebrew
     if ! check_command brew; then
         echo -e "${YELLOW}Устанавливаем Homebrew...${NC}"
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
@@ -175,19 +172,16 @@ install_dependencies() {
         fi
     fi
 
-    # FFmpeg
     if ! check_command ffmpeg; then
         echo -e "${YELLOW}Устанавливаем FFmpeg...${NC}"
         brew install ffmpeg
     fi
 
-    # Python
     if ! check_command python3; then
         echo -e "${YELLOW}Устанавливаем Python 3...${NC}"
         brew install python
     fi
 
-    # Виртуальное окружение
     if [ ! -d ".venv" ]; then
         echo -e "${YELLOW}Создаем виртуальное окружение Python...${NC}"
         python3 -m venv .venv
@@ -196,7 +190,9 @@ install_dependencies() {
     echo -e "${YELLOW}Устанавливаем нейросеть и модули для саммари (${WHISPER_PACKAGE}, openai)...${NC}"
     source .venv/bin/activate
     
-    # Установка нужного пакета в зависимости от процессора + openai & httpx для прокси
+    # ФИКС: Принудительно ставим numpy < 2.0 для совместимости
+    pip install -U "numpy<2"
+    
     if [ "$WHISPER_PACKAGE" = "mlx-whisper" ]; then
         pip install -U mlx-whisper huggingface_hub openai httpx
     else
@@ -208,7 +204,6 @@ install_dependencies() {
     choose_model
     setup_openai
 
-    # Предложение скачать модель заранее
     echo ""
     read -p "Скачать выбранную базу (${WHISPER_MODEL}) сейчас? (y/n): " dl_choice
     if [[ "$dl_choice" == "y" || "$dl_choice" == "Y" ]]; then
@@ -216,9 +211,7 @@ install_dependencies() {
         
         if [ "$WHISPER_PACKAGE" = "mlx-whisper" ]; then
             local mlx_model="mlx-community/whisper-${WHISPER_MODEL}"
-            if [ "$WHISPER_MODEL" = "large" ]; then
-                mlx_model="mlx-community/whisper-large-v3"
-            fi
+            [ "$WHISPER_MODEL" = "large" ] && mlx_model="mlx-community/whisper-large-v3"
             python3 -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='${mlx_model}')"
         else
             python3 -c "import whisper; whisper.load_model('${WHISPER_MODEL}')"
@@ -232,15 +225,8 @@ install_dependencies() {
 setup_workspace() {
     source .venv/bin/activate
 
-    if [ ! -d "voice" ]; then
-        mkdir voice
-        echo -e "${BLUE}[*] Создана папка 'voice'. Поместите туда ваши аудио/видео файлы.${NC}"
-    fi
-
-    if [ ! -d "text" ]; then
-        mkdir text
-        echo -e "${BLUE}[*] Создана папка 'text'. Сюда будут сохраняться результаты.${NC}"
-    fi
+    [ ! -d "voice" ] && mkdir voice
+    [ ! -d "text" ] && mkdir text
 }
 
 # Основной процесс обработки файлов
@@ -249,19 +235,16 @@ process_files() {
     local files=(voice/*)
     shopt -u nullglob
 
-    # Фильтруем файлы (исключаем временные, если они случайно остались)
     local valid_files=()
     for f in "${files[@]}"; do
-        if [[ ! "$f" == *"_temp_audio.wav" ]]; then
-            valid_files+=("$f")
-        fi
+        [[ ! "$f" == *"_temp_audio.wav" ]] && valid_files+=("$f")
     done
 
     local total_files=${#valid_files[@]}
     local current_file=0
 
     if [ $total_files -eq 0 ]; then
-        echo -e "\n${YELLOW}Папка 'voice' пуста. Пожалуйста, добавьте туда медиафайлы и запустите скрипт снова.${NC}"
+        echo -e "\n${YELLOW}Папка 'voice' пуста. Добавьте файлы и запустите снова.${NC}"
         exit 0
     fi
 
@@ -270,7 +253,6 @@ process_files() {
     for file in "${valid_files[@]}"; do
         if [ -f "$file" ]; then
             ((current_file++))
-            
             local filename=$(basename -- "$file")
             local extension="${filename##*.}"
             local name="${filename%.*}"
@@ -286,149 +268,79 @@ process_files() {
             echo -e "${BLUE}Обработка: ${filename}${NC}"
             echo -e "${YELLOW}----------------------------------------------------${NC}"
 
-            # Проверка: если текст уже есть, пропускаем (функция возобновления)
             if [ -f "text/${name}.txt" ]; then
-                echo -e "${GREEN}[+] Текст для '${filename}' уже существует в папке 'text'. Пропускаем...${NC}"
+                echo -e "${GREEN}[+] Текст уже существует. Пропускаем...${NC}"
                 transcription_success=1
             else
-                # Оптимизация: конвертируем в WAV (16kHz, mono) и видео, и "тяжелые" аудиоформаты
                 if [[ "$extension" =~ ^(mp4|mov|mkv|avi|flv|wmv|m4v|mp3|m4a|aac|ogg|flac)$ ]]; then
                     echo -e "${YELLOW}[*] Оптимизация медиафайла для нейросети...${NC}"
                     target_file="voice/${name}_temp_audio.wav"
                     ffmpeg -i "$file" -ar 16000 -ac 1 -c:a pcm_s16le "$target_file" -y -loglevel error
-                    
-                    if [ $? -eq 0 ]; then
-                        is_converted=1
-                    else
-                        echo -e "${RED}[-] Ошибка при конвертации FFmpeg. Попытка прямой обработки...${NC}"
-                        target_file="$file"
-                    fi
+                    if [ $? -eq 0 ]; then is_converted=1; else target_file="$file"; fi
                 fi
 
-                echo -e "${YELLOW}[*] Идет транскрибация (Модель: ${WHISPER_MODEL}, Движок: ${WHISPER_PACKAGE})...${NC}"
+                echo -e "${YELLOW}[*] Идет транскрибация (${WHISPER_PACKAGE})...${NC}"
                 
-                # --- ЗАПУСК НЕЙРОСЕТИ В ЗАВИСИМОСТИ ОТ ВЫБРАННОГО ПАКЕТА ---
                 if [ "$WHISPER_PACKAGE" = "mlx-whisper" ]; then
                     local mlx_model="mlx-community/whisper-${WHISPER_MODEL}"
-                    if [ "$WHISPER_MODEL" = "large" ]; then
-                        mlx_model="mlx-community/whisper-large-v3"
-                    fi
+                    [ "$WHISPER_MODEL" = "large" ] && mlx_model="mlx-community/whisper-large-v3"
 
-                    # Встроенный Python-скрипт для запуска mlx-whisper и корректного сохранения в TXT
                     python3 -c "
 import mlx_whisper
 import sys
-
-audio_file = sys.argv[1]
-output_file = sys.argv[2]
-model = sys.argv[3]
-
 try:
-    result = mlx_whisper.transcribe(audio_file, path_or_hf_repo=model, language='ru')
-    with open(output_file, 'w', encoding='utf-8') as f:
+    result = mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=sys.argv[3], language='ru')
+    with open(sys.argv[2], 'w', encoding='utf-8') as f:
         for segment in result['segments']:
             f.write(segment['text'].strip() + '\n')
     sys.exit(0)
 except Exception as e:
-    print(f'Ошибка MLX Whisper: {e}')
+    print(f'Ошибка: {e}')
     sys.exit(1)
 " "$target_file" "text/${name}.txt" "$mlx_model"
-
-                    if [ $? -eq 0 ]; then
-                        echo -e "${GREEN}[+] Готово! Текст сохранен в: text/${name}.txt${NC}"
-                        transcription_success=1
-                    else
-                        echo -e "${RED}[-] Произошла ошибка при транскрибации ${filename}${NC}"
-                    fi
-
+                    [ $? -eq 0 ] && transcription_success=1
                 else
-                    # Оригинальный openai-whisper
                     whisper "$target_file" --model "$WHISPER_MODEL" --language ru --output_dir text --output_format txt --verbose False
-
-                    if [ $? -eq 0 ]; then
-                        echo -e "${GREEN}[+] Готово! Текст сохранен в: text/${name}.txt${NC}"
-                        transcription_success=1
-                    else
-                        echo -e "${RED}[-] Произошла ошибка при транскрибации ${filename}${NC}"
-                    fi
+                    [ $? -eq 0 ] && transcription_success=1
                 fi
-                # -----------------------------------------------------------
             fi
 
-            # --- ГЕНЕРАЦИЯ САММАРИ ЧЕРЕЗ OPENAI ---
+            # Саммари
             if [ $transcription_success -eq 1 ] && [ -n "$OPENAI_API_KEY" ]; then
-                # Проверка: если саммари уже есть, не делаем повторно
-                if [ -f "text/${name}_summary.txt" ]; then
-                     echo -e "${GREEN}[+] Саммари для '${filename}' уже существует. Пропускаем...${NC}"
-                else
-                    echo -e "${YELLOW}[*] Отправка текста в OpenAI (gpt-4o-mini) для создания саммари...${NC}"
-                    
+                if [ ! -f "text/${name}_summary.txt" ]; then
+                    echo -e "${YELLOW}[*] Отправка текста в OpenAI для саммари...${NC}"
                     export OPENAI_API_KEY="$OPENAI_API_KEY"
                     export OPENAI_PROXY="$OPENAI_PROXY"
-
                     python3 -c "
-import os, sys
+import os, sys, httpx
+from openai import OpenAI
 try:
-    from openai import OpenAI
-    import httpx
-except ImportError:
-    print('Библиотеки openai или httpx не установлены. Саммари пропущено.')
-    sys.exit(1)
-
-api_key = os.environ.get('OPENAI_API_KEY')
-proxy_str = os.environ.get('OPENAI_PROXY')
-input_file = sys.argv[1]
-output_file = sys.argv[2]
-
-try:
-    with open(input_file, 'r', encoding='utf-8') as f:
-        text = f.read()
-
-    if not text.strip():
-        sys.exit(0)
-
-    http_client = None
-    if proxy_str:
-        proxy_url = f'http://{proxy_str}'
-        http_client = httpx.Client(proxy=proxy_url)
-
-    client = OpenAI(api_key=api_key, http_client=http_client)
+    with open(sys.argv[1], 'r', encoding='utf-8') as f: text = f.read()
+    if not text.strip(): sys.exit(0)
+    proxy_url = f'http://{os.environ.get(\"OPENAI_PROXY\")}' if os.environ.get(\"OPENAI_PROXY\") else None
+    client = OpenAI(api_key=os.environ.get(\"OPENAI_API_KEY\"), http_client=httpx.Client(proxy=proxy_url) if proxy_url else None)
     response = client.chat.completions.create(
         model='gpt-4o-mini',
         messages=[
-            {'role': 'system', 'content': 'Сделай подробное, структурированное саммари следующего текста. Выдели ключевые мысли, решения и важные детали. Отвечай на русском языке.'},
+            {'role': 'system', 'content': 'Сделай структурированное саммари на русском языке. Выдели главное.'},
             {'role': 'user', 'content': text}
         ]
     )
-    
-    with open(output_file, 'w', encoding='utf-8') as f:
-        f.write(response.choices[0].message.content)
-        
-    sys.exit(0)
+    with open(sys.argv[2], 'w', encoding='utf-8') as f: f.write(response.choices[0].message.content)
 except Exception as e:
-    print(f'Ошибка API OpenAI: {e}')
-    sys.exit(1)
+    print(f'Ошибка OpenAI: {e}')
 " "text/${name}.txt" "text/${name}_summary.txt"
-
-                    if [ $? -eq 0 ]; then
-                        echo -e "${GREEN}[+] Саммари сохранено в: text/${name}_summary.txt${NC}"
-                    else
-                        echo -e "${RED}[-] Не удалось создать саммари для ${filename}${NC}"
-                    fi
+                    [ $? -eq 0 ] && echo -e "${GREEN}[+] Саммари готово!${NC}"
                 fi
             fi
-            # -----------------------------------------------------------
 
-            # Удаляем временный аудиофайл
-            if [ $is_converted -eq 1 ]; then
-                rm -f "$target_file"
-            fi
+            [ $is_converted -eq 1 ] && rm -f "$target_file"
         fi
     done
     
     echo -e "\n${YELLOW}====================================================${NC}"
     draw_batch_progress $total_files $total_files
-    echo -e "${GREEN}Все задачи завершены! Проверьте папку 'text'.${NC}"
+    echo -e "${GREEN}Все задачи завершены!${NC}"
 }
 
 # --- ЗАПУСК ---
